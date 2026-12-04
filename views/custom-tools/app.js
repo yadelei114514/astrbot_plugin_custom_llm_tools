@@ -1,17 +1,17 @@
 /* 自定义 LLM 工具工坊 —— Plugin View 前端（官方 AstrBotPluginView Bridge 规范）
  * - 通过 window.AstrBotPluginView（window.AstrBotPluginPage 为别名）与后端通信
- * - endpoint 为插件内相对路径，如 "tools"、"tools/save"，由宿主拼接完整地址与鉴权
- * - iframe 沙箱仅允许 allow-scripts/forms/downloads，禁用 alert/confirm/prompt，改用内联 UI
+ * - endpoint 为插件内相对路径，如 "tools"、"tools/save"
+ * - iframe 沙箱禁用 alert/confirm/prompt，改用内联 UI
+ * - AI 代写默认使用配置文件指定的模型，页面可切换
  */
 const bridge = window.AstrBotPluginView || window.AstrBotPluginPage || null;
 
-// bridge 自动解包 { data: ... }；这里业务响应是普通键对象，直接返回。
 async function apiGet(endpoint, params) {
-  if (!bridge) throw new Error("未检测到 AstrBot Plugin View Bridge，请确认 AstrBot 版本 >= 4.24.1");
+  if (!bridge) throw new Error("未检测到 AstrBot Plugin View Bridge（需 AstrBot >= 4.24.1）");
   return await bridge.apiGet(endpoint, params || {});
 }
 async function apiPost(endpoint, body) {
-  if (!bridge) throw new Error("未检测到 AstrBot Plugin View Bridge，请确认 AstrBot 版本 >= 4.24.1");
+  if (!bridge) throw new Error("未检测到 AstrBot Plugin View Bridge（需 AstrBot >= 4.24.1）");
   return await bridge.apiPost(endpoint, body || {});
 }
 
@@ -21,7 +21,70 @@ const esc = (s) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])
   );
 
-const state = { tools: [], editing: null };
+const state = {
+  tools: [],
+  editing: null,
+  providers: [],
+  configDefaultId: "",
+  effectiveDefaultId: "",
+  sourceHint: "",
+};
+
+// ============ 模型列表 ============
+async function loadProviders() {
+  const sel = $("f-provider");
+  try {
+    const data = await apiGet("providers");
+    state.providers = Array.isArray(data?.providers) ? data.providers : [];
+    state.configDefaultId = data?.config_default_id || "";
+    state.effectiveDefaultId = data?.effective_default_id || "";
+    state.sourceHint = data?.source_hint || "";
+
+    sel.innerHTML = "";
+    // 「配置默认」选项
+    const defOpt = document.createElement("option");
+    defOpt.value = "";
+    defOpt.textContent = state.configDefaultId
+      ? `配置默认 (${providerLabel(state.configDefaultId)})`
+      : "跟随宿主默认（未在配置指定）";
+    sel.appendChild(defOpt);
+
+    state.providers.forEach((p) => {
+      const opt = document.createElement("option");
+      opt.value = p.id;
+      opt.textContent = `${p.model || p.id}  ·  ${p.type}`;
+      sel.appendChild(opt);
+    });
+
+    // 默认选中生效的默认模型
+    if (state.effectiveDefaultId) sel.value = state.effectiveDefaultId;
+    if (!sel.value) sel.value = "";
+
+    updateProviderHint();
+  } catch (e) {
+    sel.innerHTML = '<option value="">（无法获取模型列表）</option>';
+    $("provider-hint").textContent = e.message;
+  }
+}
+
+function providerLabel(id) {
+  const p = state.providers.find((x) => x.id === id);
+  return p ? p.model || p.id : id;
+}
+
+function updateProviderHint() {
+  const chosen = $("f-provider").value;
+  if (!chosen) {
+    $("provider-hint").textContent = state.configDefaultId
+      ? `将使用配置默认模型：${providerLabel(state.configDefaultId)}`
+      : "未在配置指定模型，将跟随 AstrBot 宿主默认聊天模型。";
+  } else {
+    const isConfig = chosen === state.configDefaultId;
+    $("provider-hint").textContent = isConfig
+      ? `使用配置默认模型：${providerLabel(chosen)}`
+      : `手动选择模型：${providerLabel(chosen)}`;
+  }
+}
 
 // ============ 工具列表 ============
 async function loadTools() {
@@ -41,8 +104,7 @@ function renderList() {
   $("list-empty").hidden = state.tools.length > 0;
   state.tools.forEach((t) => {
     const li = document.createElement("li");
-    li.className =
-      "tool-item" + (state.editing && state.editing.name === t.name ? " active" : "");
+    li.className = "tool-item" + (state.editing && state.editing.name === t.name ? " active" : "");
     const enabled = t.enabled !== false;
     li.innerHTML = `
       <div class="ti-main">
@@ -174,15 +236,24 @@ async function genTool(e) {
   e.preventDefault();
   const prompt = $("f-prompt").value.trim();
   if (!prompt) return;
+  const providerId = $("f-provider").value; // "" 表示用配置默认
   setMsg("gen-msg", "生成中…");
   try {
     const data = await apiPost("tools/generate", {
       prompt,
+      provider_id: providerId,
       save: $("f-autosave").checked,
     });
     $("gen-preview").hidden = false;
     $("gen-preview").textContent = JSON.stringify(data.definition, null, 2);
-    setMsg("gen-msg", data.saved ? "已生成并保存 ✅" : "已生成（未保存）");
+    const used = data.provider || {};
+    const usedLabel = used.provider_id ? providerLabel(used.provider_id) : "?";
+    const srcMap = { request: "手动选择", config: "配置默认", host: "宿主默认" };
+    const srcLabel = srcMap[used.source] || used.source || "";
+    setMsg(
+      "gen-msg",
+      (data.saved ? "已生成并保存 ✅" : "已生成（未保存）") + `　模型：${usedLabel}（${srcLabel}）`
+    );
     if (data.saved) {
       await loadTools();
       loadStats();
@@ -292,12 +363,8 @@ function switchTab(tab) {
 async function init() {
   if (bridge && typeof bridge.ready === "function") {
     try {
-      const ctx = await bridge.ready();
+      await bridge.ready();
       $("bridge-state").textContent = "已连接";
-      // 主题由 bridge 自动注入 data-theme 与 CSS token，这里无需手动处理
-      if (ctx && typeof ctx.pageName === "string") {
-        document.title = "自定义 LLM 工具工坊";
-      }
     } catch (e) {
       $("bridge-state").textContent = "桥接就绪失败";
     }
@@ -313,12 +380,14 @@ async function init() {
   $("form-manual").addEventListener("submit", saveTool);
   $("form-ai").addEventListener("submit", genTool);
   $("f-kind").addEventListener("change", toggleKindFields);
+  $("f-provider").addEventListener("change", updateProviderHint);
   $("btn-test").addEventListener("click", testTool);
   $("btn-refresh-logs").addEventListener("click", loadLogs);
   document.querySelectorAll(".tab").forEach((b) =>
     b.addEventListener("click", () => switchTab(b.dataset.tab))
   );
 
+  await loadProviders();
   await loadTools();
   await loadStats();
   await loadLogs();

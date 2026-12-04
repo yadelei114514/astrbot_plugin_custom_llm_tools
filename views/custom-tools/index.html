@@ -13,7 +13,7 @@
           <span class="logo">🐳</span>
           <h1>自定义 LLM 工具工坊</h1>
         </div>
-        <div class="stats" id="stats">
+        <div class="stats">
           <span class="pill">工具 <b id="stat-total">0</b></span>
           <span class="pill">启用 <b id="stat-enabled">0</b></span>
           <span class="pill">近期调用 <b id="stat-calls">0</b></span>
@@ -22,6 +22,7 @@
       </header>
 
       <main class="layout">
+        <!-- 左：工具列表 -->
         <section class="panel list-panel">
           <div class="panel-head">
             <h2>工具清单</h2>
@@ -34,6 +35,7 @@
           <p class="empty" id="list-empty" hidden>还没有工具哦。点「新建」手动注册，或用「AI 代写」。</p>
         </section>
 
+        <!-- 右：编辑区 -->
         <section class="panel edit-panel">
           <div class="panel-head">
             <h2 id="editor-title">新建工具</h2>
@@ -45,6 +47,7 @@
             <button class="tab" data-tab="ai">AI 代写</button>
           </div>
 
+          <!-- 手动编辑 -->
           <form class="form" id="form-manual">
             <label>工具名
               <input type="text" id="f-name" placeholder="add_num，字母/下划线开头" required />
@@ -73,9 +76,7 @@
             <div id="http-fields" hidden>
               <div class="row">
                 <label>请求方法
-                  <select id="f-method">
-                    <option>GET</option><option>POST</option>
-                  </select>
+                  <select id="f-method"><option>GET</option><option>POST</option></select>
                 </label>
                 <label>URL
                   <input type="text" id="f-url" placeholder="https://api.example.com/x" />
@@ -87,7 +88,7 @@
             </div>
 
             <label>参数 Schema（JSON，可选）
-              <textarea id="f-schema" rows="4" class="mono" placeholder='{"type":"object","properties":{"a":{"type":"number"}},"required":["a"]}'></textarea>
+              <textarea id="f-schema" rows="4" class="mono" placeholder='{"type":"object","properties":{"a":{"type":"number"}}}'></textarea>
             </label>
 
             <div class="row">
@@ -99,10 +100,17 @@
             </div>
           </form>
 
+          <!-- AI 代写 -->
           <form class="form" id="form-ai" hidden>
             <label>用一句话说明你要的工具
               <textarea id="f-prompt" rows="3" placeholder="做一个把摄氏度转华氏度的工具"></textarea>
             </label>
+            <div class="row">
+              <label>生成模型
+                <select id="f-provider"></select>
+              </label>
+            </div>
+            <p class="hint" id="provider-hint"></p>
             <div class="form-actions">
               <button type="submit" class="btn primary" id="btn-gen">让 AI 生成</button>
               <label class="checkbox"><input type="checkbox" id="f-autosave" checked /> 生成后直接保存</label>
@@ -111,6 +119,7 @@
             <pre class="preview" id="gen-preview" hidden></pre>
           </form>
 
+          <!-- 试运行 -->
           <div class="test-box">
             <h3>试运行</h3>
             <label>调用参数（JSON）
@@ -122,6 +131,7 @@
         </section>
       </main>
 
+      <!-- 调用日志 -->
       <section class="panel log-panel">
         <div class="panel-head">
           <h2>调用日志</h2>

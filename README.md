@@ -79,6 +79,7 @@ result=a+b
 
 ## 配置项（_conf_schema.json）
 
+- `ai_provider_id`：AI 代写默认使用的文本模型 provider id（留空则跟随 AstrBot 宿主默认聊天模型）。页面「AI 代写 → 生成模型」可临时改用其它模型。
 - `enable_dynamic_dispatch`：是否启用动态分发（默认 true）
 - `max_tools_per_prompt`：单次注入工具数上限（默认 20）
 - `exec_timeout`：默认执行超时秒数（默认 15）

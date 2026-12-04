@@ -1,19 +1,23 @@
 """自定义 LLM 工具工坊插件。
 
-把手动定义或 AI 代写的逻辑注册成 LLM 可调用的工具，并提供 WebUI 管理页。
+把手动定义或 AI 代写的逻辑注册成 LLM 可调用的工具，并提供独立的 WebUI
+管理页（AstrBot Plugin View）。
 
 设计要点
 --------
-AstrBot 的 ``@filter.llm_tool`` 是插件加载期静态注册，运行期无法动态挂载新的
-LLM 工具。因此本插件采用「单入口动态分发」：
-  * 注册一个固定的 LLM 工具 ``custom_tool_call``，大模型通过它按名字调用
-    任意已注册的自定义工具；
-  * 注册一个 ``custom_tools_list``，让大模型在需要时先列出当前可用工具。
-工具定义持久化在 ``tools.json``，可经聊天命令或 Plugin Page 增删改查。
+AstrBot 的 ``@filter.llm_tool`` 在插件加载期静态注册，运行期无法动态挂载新的
+LLM 工具。因此采用「单入口动态分发」：
+
+* ``custom_tools_list``：让大模型先列出当前可用的自定义工具；
+* ``custom_tool_call``：大模型按名字调用任意已注册工具（参数为 JSON）。
+
+工具定义持久化在插件数据目录的 ``tools.json``，可通过聊天命令或 Web 管理页
+增删改查。AI 代写默认使用配置文件里指定的文本模型，页面中可临时切换模型。
 """
 
 from __future__ import annotations
 
+import time
 from collections import deque
 from typing import Any
 
@@ -24,18 +28,26 @@ from astrbot.api.star import Context, Star, StarTools
 
 from .src.ai_writer import generate_tool_definition
 from .src.executor import ToolExecError, execute_tool
+from .src.providers import (
+    SOURCE_CONFIG,
+    SOURCE_HINT,
+    get_default_provider_id,
+    list_providers,
+)
 from .src.store import ToolStore, is_valid_tool_name
 
 try:  # pragma: no cover - 兼容不同版本的响应封装
-    from astrbot.api.web import error_response, json_response
+    from astrbot.api.web import error_response, json_response, request
 except (ImportError, AttributeError):  # pragma: no cover
     def json_response(data: Any, status_code: int = 200) -> dict[str, Any]:
         """回退版 JSON 响应构造。"""
-        return {"status": "ok", "data": data, "_status_code": status_code}
+        return {"data": data, "_status_code": status_code}
 
     def error_response(msg: str, status_code: int = 400) -> dict[str, Any]:
         """回退版错误响应构造。"""
         return {"status": "error", "message": msg, "_status_code": status_code}
+
+    request = None  # type: ignore[assignment]
 
 PLUGIN_ID = "astrbot_plugin_custom_llm_tools"
 
@@ -44,17 +56,15 @@ class CustomLlmToolsPlugin(Star):
     """自定义 LLM 工具工坊主类。"""
 
     def __init__(self, context: Context, config: AstrBotConfig) -> None:
-        """初始化插件、存储、日志缓冲与 Web API 路由。"""
+        """初始化插件：存储、调用日志、Web API 路由。"""
         super().__init__(context)
         self.context = context
         self.config = config
         self.data_dir = str(StarTools.get_data_dir(PLUGIN_ID))
         self.store = ToolStore(self.data_dir)
-        self.call_logs: deque[dict[str, Any]] = deque(
-            maxlen=int(self.config.get("call_log_limit", 200) or 200)
-        )
+        log_limit = int(self.config.get("call_log_limit", 200) or 200)
+        self.call_logs: deque[dict[str, Any]] = deque(maxlen=log_limit)
 
-        # 注册 Web API（Plugin Page 后台）
         try:
             self._register_web_apis()
         except Exception as exc:  # noqa: BLE001
@@ -65,21 +75,19 @@ class CustomLlmToolsPlugin(Star):
         )
 
     # ================================================================
-    # 内部工具方法
+    # 内部工具
     # ================================================================
     def _log_call(
         self, name: str, args: dict[str, Any], ok: bool, detail: str, source: str
     ) -> None:
         """记录一次工具调用到内存 ring buffer。"""
-        import time
-
         self.call_logs.appendleft(
             {
                 "ts": time.time(),
                 "name": name,
                 "args": args,
                 "ok": ok,
-                "detail": detail[:500],
+                "detail": str(detail)[:500],
                 "source": source,
             }
         )
@@ -87,7 +95,16 @@ class CustomLlmToolsPlugin(Star):
     async def _do_execute(
         self, name: str, args: dict[str, Any], source: str
     ) -> tuple[bool, Any]:
-        """执行指定工具并记录日志，返回 (成功与否, 结果或错误)。"""
+        """执行指定工具并记录日志。
+
+        Args:
+            name: 工具名。
+            args: 调用参数。
+            source: 调用来源（command / llm_tool / web_ui）。
+
+        Returns:
+            (是否成功, 结果或错误文本)。
+        """
         tool = self.store.get(name)
         if tool is None:
             self._log_call(name, args, False, "工具不存在", source)
@@ -96,17 +113,21 @@ class CustomLlmToolsPlugin(Star):
         allow_http = bool(self.config.get("allow_http_tools", True))
         try:
             result = await execute_tool(tool, args or {}, timeout, allow_http)
-            self._log_call(name, args, True, str(result), source)
+            self._log_call(name, args, True, result, source)
             return True, result
         except ToolExecError as exc:
             self._log_call(name, args, False, str(exc), source)
             return False, str(exc)
 
+    def _config_provider_id(self) -> str:
+        """读取配置中的默认 AI 模型 provider id。"""
+        return str(self.config.get("ai_provider_id", "") or "").strip()
+
     # ================================================================
-    # Web API 注册（AstrBot Plugin View 后端，官方 astrbot.api.web 规范）
+    # Web API 注册（AstrBot Plugin View 后端）
     # ================================================================
     def _register_web_apis(self) -> None:
-        """注册所有 Plugin View 后端路由（路由含插件名前缀，视图端用相对 endpoint）。"""
+        """注册所有 Plugin View 后端路由（路由含插件名前缀）。"""
         base = f"/{PLUGIN_ID}"
         routes = [
             (f"{base}/tools", self.api_list_tools, ["GET"], "列出全部自定义工具"),
@@ -115,6 +136,7 @@ class CustomLlmToolsPlugin(Star):
             (f"{base}/tools/toggle", self.api_toggle_tool, ["POST"], "启用/停用工具"),
             (f"{base}/tools/test", self.api_test_tool, ["POST"], "试运行工具"),
             (f"{base}/tools/generate", self.api_generate_tool, ["POST"], "AI 代写工具"),
+            (f"{base}/providers", self.api_list_providers, ["GET"], "可选模型列表"),
             (f"{base}/logs", self.api_list_logs, ["GET"], "调用日志"),
             (f"{base}/stats", self.api_stats, ["GET"], "概览统计"),
         ]
@@ -124,15 +146,13 @@ class CustomLlmToolsPlugin(Star):
             except Exception as exc:  # noqa: BLE001
                 logger.error(f"[custom_llm_tools] 注册路由 {path} 失败：{exc}")
 
-    # ---- 工具 CRUD 的 Web 处理 ----
-    # 说明：bridge 会自动解包响应里的 data 字段；这里业务数据直接以普通键返回，
-    # 视图端拿到完整对象。出错统一走 error_response（bridge 会 reject）。
+    # ---- 工具 CRUD ----
     async def api_list_tools(self) -> Any:
         """列出全部工具。"""
         return json_response({"tools": self.store.list()})
 
     async def api_save_tool(self) -> Any:
-        """保存（新增/更新）工具。请求体为工具定义 JSON。"""
+        """保存（新增/更新）工具。"""
         body = await self._read_json_body()
         try:
             tool = self.store.upsert(body)
@@ -141,18 +161,17 @@ class CustomLlmToolsPlugin(Star):
         return json_response({"tool": tool})
 
     async def api_delete_tool(self) -> Any:
-        """删除工具，请求体或 query 提供 name。"""
+        """删除工具。"""
         body = await self._read_json_body()
-        name = str(body.get("name") or self._query_get("name") or "").strip()
+        name = str(body.get("name") or "").strip()
         if not name:
             return error_response("缺少 name", status_code=400)
-        ok = self.store.delete(name)
-        if not ok:
+        if not self.store.delete(name):
             return error_response(f"工具不存在：{name}", status_code=404)
         return json_response({"deleted": name})
 
     async def api_toggle_tool(self) -> Any:
-        """启停工具。"""
+        """启用/停用工具。"""
         body = await self._read_json_body()
         name = str(body.get("name") or "").strip()
         enabled = bool(body.get("enabled", True))
@@ -163,7 +182,7 @@ class CustomLlmToolsPlugin(Star):
         return json_response({"tool": tool})
 
     async def api_test_tool(self) -> Any:
-        """试运行工具。请求体 {name, args}。"""
+        """试运行工具。"""
         body = await self._read_json_body()
         name = str(body.get("name") or "").strip()
         args = body.get("args") or {}
@@ -175,13 +194,19 @@ class CustomLlmToolsPlugin(Star):
         return json_response({"result": result})
 
     async def api_generate_tool(self) -> Any:
-        """AI 代写：根据需求生成工具定义并可选择性保存。请求体 {prompt, save}。"""
+        """AI 代写：按需求生成工具定义（默认用配置模型，可传 provider_id 覆盖）。"""
         body = await self._read_json_body()
         prompt = str(body.get("prompt") or "").strip()
         if not prompt:
             return error_response("缺少 prompt", status_code=400)
+        requested_id = str(body.get("provider_id") or "").strip()
         try:
-            definition = await generate_tool_definition(self.context, prompt)
+            definition, used = await generate_tool_definition(
+                self.context,
+                prompt,
+                provider_id=requested_id,
+                config_default_id=self._config_provider_id(),
+            )
         except (RuntimeError, ValueError) as exc:
             return error_response(str(exc), status_code=502)
         saved: dict[str, Any] | None = None
@@ -190,15 +215,33 @@ class CustomLlmToolsPlugin(Star):
                 saved = self.store.upsert(definition)
             except ValueError as exc:
                 return error_response(f"生成成功但保存失败：{exc}", status_code=400)
-        return json_response({"definition": definition, "saved": saved})
+        return json_response(
+            {"definition": definition, "saved": saved, "provider": used}
+        )
+
+    async def api_list_providers(self) -> Any:
+        """列出可选文本模型，并标注配置默认 / 当前生效。"""
+        providers = [p.to_dict() for p in list_providers(self.context)]
+        default_id = await get_default_provider_id(self.context)
+        config_id = self._config_provider_id()
+        return json_response(
+            {
+                "providers": providers,
+                "config_default_id": config_id,
+                "host_default_id": default_id,
+                # 实际生效的默认：配置优先，其次宿主
+                "effective_default_id": config_id or default_id,
+                "source_hint": SOURCE_HINT,
+            }
+        )
 
     async def api_list_logs(self) -> Any:
         """返回最近的调用日志。"""
-        limit = int(self._query_get("limit") or 50)
+        limit = int(self._query_get("limit", "50") or 50)
         return json_response({"logs": list(self.call_logs)[: max(1, limit)]})
 
     async def api_stats(self) -> Any:
-        """概览统计：工具数量、启用数、调用总数。"""
+        """概览统计。"""
         tools = self.store.list()
         enabled = sum(1 for t in tools if t.get("enabled", True))
         return json_response(
@@ -210,12 +253,10 @@ class CustomLlmToolsPlugin(Star):
             }
         )
 
-    # ---- 请求辅助（官方 astrbot.api.web.request 代理）----
+    # ---- 请求辅助 ----
     async def _read_json_body(self) -> dict[str, Any]:
-        """读取请求 JSON 体，失败返回空字典。"""
-        try:
-            from astrbot.api.web import request
-        except (ImportError, AttributeError):
+        """读取请求 JSON 体。"""
+        if request is None:
             return {}
         try:
             body = await request.json(default={})
@@ -224,10 +265,8 @@ class CustomLlmToolsPlugin(Star):
             return {}
 
     def _query_get(self, key: str, default: str = "") -> str:
-        """从请求 query 读取字符串参数。"""
-        try:
-            from astrbot.api.web import request
-        except (ImportError, AttributeError):
+        """读取 query 参数。"""
+        if request is None:
             return default
         try:
             val = request.query.get(key, default)
@@ -236,7 +275,7 @@ class CustomLlmToolsPlugin(Star):
             return default
 
     # ================================================================
-    # 聊天命令（手动注册 / 管理）
+    # 聊天命令
     # ================================================================
     @filter.command("tool_list", alias={"工具列表"})
     async def cmd_tool_list(self, event: AstrMessageEvent):
@@ -256,14 +295,8 @@ class CustomLlmToolsPlugin(Star):
     @filter.command("tool_add")
     @filter.permission_type(PermissionType.ADMIN)
     async def cmd_tool_add(self, event: AstrMessageEvent):
-        """手动注册一个 Python 工具。
-
-        用法：/tool_add <name> | <描述> | <python函数体>
-        函数体中通过 args.get('x') 取参数，用 result=... 返回。
-        """
-        raw = event.message_str or ""
-        # 去掉命令前缀，取参数部分
-        parts = raw.split(" ", 1)
+        """手动注册一个 Python 工具：/tool_add <name> | <描述> | <python函数体>"""
+        parts = (event.message_str or "").split(" ", 1)
         payload = parts[1] if len(parts) > 1 else ""
         segs = [s.strip() for s in payload.split("|")]
         if len(segs) < 3:
@@ -289,12 +322,12 @@ class CustomLlmToolsPlugin(Star):
         except ValueError as exc:
             yield event.plain_result(f"保存失败：{exc}")
             return
-        yield event.plain_result(f"✅ 已注册工具 {tool['name']}（可在 Plugin Page 精修参数 schema）。")
+        yield event.plain_result(f"✅ 已注册工具 {tool['name']}（可在管理页精修参数 schema）。")
 
     @filter.command("tool_del", alias={"工具删除"})
     @filter.permission_type(PermissionType.ADMIN)
     async def cmd_tool_del(self, event: AstrMessageEvent):
-        """删除工具。用法：/tool_del <name>"""
+        """删除工具：/tool_del <name>"""
         parts = (event.message_str or "").split(" ", 1)
         name = parts[1].strip() if len(parts) > 1 else ""
         if not name:
@@ -305,10 +338,10 @@ class CustomLlmToolsPlugin(Star):
 
     @filter.command("tool_call")
     async def cmd_tool_call(self, event: AstrMessageEvent):
-        """手动调用工具。用法：/tool_call <name> <json参数>"""
+        """手动调用工具：/tool_call <name> <json参数>"""
         parts = (event.message_str or "").split(" ", 2)
         if len(parts) < 2:
-            yield event.plain_result("用法：/tool_call <工具名> [JSON参数，如 {\"a\":1,\"b\":2}]")
+            yield event.plain_result('用法：/tool_call <工具名> [JSON参数，如 {"a":1,"b":2}]')
             return
         name = parts[1].strip()
         arg_str = parts[2].strip() if len(parts) > 2 else "{}"
@@ -328,7 +361,7 @@ class CustomLlmToolsPlugin(Star):
     @filter.command("tool_ai", alias={"AI写工具"})
     @filter.permission_type(PermissionType.ADMIN)
     async def cmd_tool_ai(self, event: AstrMessageEvent):
-        """让 AI 代写一个工具。用法：/tool_ai <需求描述>"""
+        """让 AI 代写一个工具：/tool_ai <需求描述>"""
         parts = (event.message_str or "").split(" ", 1)
         prompt = parts[1].strip() if len(parts) > 1 else ""
         if not prompt:
@@ -337,24 +370,26 @@ class CustomLlmToolsPlugin(Star):
             )
             return
         try:
-            definition = await generate_tool_definition(self.context, prompt)
+            definition, used = await generate_tool_definition(
+                self.context, prompt, config_default_id=self._config_provider_id()
+            )
             tool = self.store.upsert(definition)
         except (RuntimeError, ValueError) as exc:
             yield event.plain_result(f"AI 代写失败：{exc}")
             return
         yield event.plain_result(
-            f"🤖 AI 已生成并注册工具 {tool['name']}\n描述：{tool['description']}\n"
-            f"可在 Plugin Page 查看代码并试运行。"
+            f"🤖 AI 已生成并注册工具 {tool['name']}（模型来源：{used.get('source')} {used.get('provider_id')}）\n"
+            f"描述：{tool['description']}"
         )
 
     # ================================================================
-    # LLM 工具（动态分发的单入口）
+    # LLM 工具（动态分发单入口）
     # ================================================================
     @filter.llm_tool("custom_tools_list")
     async def llm_list_tools(self, event: AstrMessageEvent) -> str:
-        """列出当前环境中所有已注册的自定义工具及其用途与参数，供你在需要时调用 custom_tool_call。
+        """列出当前所有已注册的自定义工具及其用途与参数，供你在需要时调用 custom_tool_call。
 
-        当用户提出的需求可能由某个自定义工具完成、但你不确定有哪些工具时，先调用本工具获取清单。
+        当用户需求可能由某个自定义工具完成、但你不确定有哪些工具时，先调用本工具获取清单。
         """
         tools = self.store.enabled_tools()
         if not tools:
@@ -363,9 +398,7 @@ class CustomLlmToolsPlugin(Star):
         for t in tools:
             params = t.get("params_schema", {}).get("properties", {})
             plist = ", ".join(params.keys()) if params else "无"
-            lines.append(
-                f"- {t['name']}: {t.get('description', '')}（参数：{plist}）"
-            )
+            lines.append(f"- {t['name']}: {t.get('description', '')}（参数：{plist}）")
         return "\n".join(lines)
 
     @filter.llm_tool("custom_tool_call")

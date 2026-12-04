@@ -95,3 +95,5 @@ body {
 .log-table td.ok { color: var(--ok); }
 .log-table td.bad { color: var(--danger); }
 .log-table td.detail { color: var(--muted); max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.hint { font-size: 12px; color: var(--muted); margin: -4px 0 4px; }

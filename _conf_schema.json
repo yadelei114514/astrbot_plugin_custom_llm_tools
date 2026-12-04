@@ -1,4 +1,9 @@
 {
+  "ai_provider_id": {
+    "type": "string",
+    "description": "AI 代写默认使用的文本模型 provider id（留空则跟随 AstrBot 宿主默认聊天模型）。页面中可临时改用其它模型。",
+    "default": ""
+  },
   "enable_dynamic_dispatch": {
     "type": "bool",
     "description": "启用动态工具分发（注册的 LLM 工具将随本插件一并提供给大模型调用）",
