@@ -1,0 +1,32 @@
+{
+  "enable_dynamic_dispatch": {
+    "type": "bool",
+    "description": "启用动态工具分发（注册的 LLM 工具将随本插件一并提供给大模型调用）",
+    "default": true
+  },
+  "max_tools_per_prompt": {
+    "type": "int",
+    "description": "单次对话最多注入给大模型的动态工具数量上限",
+    "default": 20
+  },
+  "exec_timeout": {
+    "type": "int",
+    "description": "单个工具执行超时（秒）",
+    "default": 15
+  },
+  "allow_python_tools": {
+    "type": "bool",
+    "description": "允许注册并执行 Python 表达式类工具（谨慎开启，等价于在宿主进程内执行函数）",
+    "default": true
+  },
+  "allow_http_tools": {
+    "type": "bool",
+    "description": "允许注册 HTTP 请求类工具（向外部接口发起 GET/POST）",
+    "default": true
+  },
+  "call_log_limit": {
+    "type": "int",
+    "description": "内存中保留的最近调用日志条数",
+    "default": 200
+  }
+}
