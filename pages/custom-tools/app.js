@@ -5,30 +5,23 @@
 (function () {
   "use strict";
 
-  const PLUGIN = "astrbot_plugin_custom_llm_tools";
   const Bridge = window.AstrBotPluginPage || null;
 
-  // ---- 请求封装 ----
-  async function apiGet(path) {
-    if (Bridge && typeof Bridge.apiGet === "function") {
-      const r = await Bridge.apiGet(path, {});
-      return unwrap(r);
+  // ---- 请求封装（严格走宿主 Plugin Page 桥接，与官方插件一致）----
+  // path 为相对插件名的裸路径，如 "tools"、"tools/save"，由宿主 SDK 拼接完整 URL 与鉴权。
+  async function apiGet(path, params) {
+    if (!Bridge || typeof Bridge.apiGet !== "function") {
+      throw new Error("未检测到 AstrBot Plugin Page 桥接（window.AstrBotPluginPage）");
     }
-    const resp = await fetch(`/${PLUGIN}/${path}`, { credentials: "include" });
-    return unwrap(await resp.json());
+    const r = await Bridge.apiGet(path, params || {});
+    return unwrap(r);
   }
   async function apiPost(path, body) {
-    if (Bridge && typeof Bridge.apiPost === "function") {
-      const r = await Bridge.apiPost(path, body);
-      return unwrap(r);
+    if (!Bridge || typeof Bridge.apiPost !== "function") {
+      throw new Error("未检测到 AstrBot Plugin Page 桥接（window.AstrBotPluginPage）");
     }
-    const resp = await fetch(`/${PLUGIN}/${path}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body || {}),
-      credentials: "include",
-    });
-    return unwrap(await resp.json());
+    const r = await Bridge.apiPost(path, body || {});
+    return unwrap(r);
   }
   // 后端统一返回 {status, data} 或 {status:"error", message}
   function unwrap(r) {
@@ -318,7 +311,7 @@
         $("bridge-state").textContent = "桥接就绪失败";
       }
     } else {
-      $("bridge-state").textContent = "降级模式(fetch)";
+      $("bridge-state").textContent = "桥接不可用";
     }
 
     $("btn-refresh").addEventListener("click", () => {

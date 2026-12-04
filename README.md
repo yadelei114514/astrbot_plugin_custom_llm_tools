@@ -64,7 +64,7 @@ result=a+b
 
 ## Plugin Page（WebUI）
 
-安装并在 AstrBot WebUI 中打开「自定义 LLM 工具工坊」页面即可管理。前端通过 `window.AstrBotPluginPage` 的 `apiGet/apiPost/ready` 桥接后端；无桥接时降级为同源 `fetch` 到 `/<plugin_name>/...`。
+安装并在 AstrBot WebUI 中打开「自定义 LLM 工具工坊」页面即可管理。前端严格通过宿主注入的 `window.AstrBotPluginPage`（`apiGet/apiPost/ready`）与后端通信，由 SDK 负责拼接完整 API 地址与鉴权；桥接不可用时页面会提示「桥接不可用」，请确认 AstrBot 版本满足要求。
 
 后端路由（挂在 `/{plugin_name}` 下）：
 
