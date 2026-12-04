@@ -39,13 +39,15 @@ from .src.store import ToolStore, is_valid_tool_name
 try:  # pragma: no cover - 兼容不同版本的响应封装
     from astrbot.api.web import error_response, json_response, request
 except (ImportError, AttributeError):  # pragma: no cover
-    def json_response(data: Any, status_code: int = 200) -> dict[str, Any]:
+    # 回退实现：签名与官方保持一致（status_code 为 keyword-only），
+    # 且不塞 bridge 不认的私有键，避免错误响应信息丢失。
+    def json_response(data: Any, *, status_code: int = 200) -> dict[str, Any]:
         """回退版 JSON 响应构造。"""
-        return {"data": data, "_status_code": status_code}
+        return {"data": data}
 
-    def error_response(msg: str, status_code: int = 400) -> dict[str, Any]:
+    def error_response(msg: str, *, status_code: int = 400) -> dict[str, Any]:
         """回退版错误响应构造。"""
-        return {"status": "error", "message": msg, "_status_code": status_code}
+        return {"status": "error", "message": msg}
 
     request = None  # type: ignore[assignment]
 
@@ -64,11 +66,18 @@ class CustomLlmToolsPlugin(Star):
         self.store = ToolStore(self.data_dir)
         log_limit = int(self.config.get("call_log_limit", 200) or 200)
         self.call_logs: deque[dict[str, Any]] = deque(maxlen=log_limit)
+        self.web_api_ok = False
 
         try:
             self._register_web_apis()
         except Exception as exc:  # noqa: BLE001
-            logger.error(f"[custom_llm_tools] 注册 Web API 失败：{exc}")
+            # 不静默：已在上层打出失败清单。此处不抛出，保证聊天命令与 LLM 工具仍可用，
+            # 但明确标记 Web 管理页不可用。
+            self.web_api_ok = False
+            logger.error(
+                f"[custom_llm_tools] Web 管理页不可用（路由注册失败），"
+                f"命令与 LLM 工具仍可正常使用。原因：{exc}"
+            )
 
         logger.info(
             f"[custom_llm_tools] 已加载，共 {len(self.store.list())} 个自定义工具"
@@ -111,8 +120,11 @@ class CustomLlmToolsPlugin(Star):
             return False, f"错误：不存在名为 {name} 的工具"
         timeout = float(tool.get("timeout", self.config.get("exec_timeout", 15)) or 15)
         allow_http = bool(self.config.get("allow_http_tools", True))
+        allow_python = bool(self.config.get("allow_python_tools", True))
         try:
-            result = await execute_tool(tool, args or {}, timeout, allow_http)
+            result = await execute_tool(
+                tool, args or {}, timeout, allow_python, allow_http
+            )
             self._log_call(name, args, True, result, source)
             return True, result
         except ToolExecError as exc:
@@ -127,7 +139,11 @@ class CustomLlmToolsPlugin(Star):
     # Web API 注册（AstrBot Plugin View 后端）
     # ================================================================
     def _register_web_apis(self) -> None:
-        """注册所有 Plugin View 后端路由（路由含插件名前缀）。"""
+        """注册所有 Plugin View 后端路由，并汇总失败项，避免管理页静默空白。
+
+        Raises:
+            RuntimeError: 存在路由注册失败时抛出，向上明确暴露问题（含失败清单）。
+        """
         base = f"/{PLUGIN_ID}"
         routes = [
             (f"{base}/tools", self.api_list_tools, ["GET"], "列出全部自定义工具"),
@@ -140,11 +156,22 @@ class CustomLlmToolsPlugin(Star):
             (f"{base}/logs", self.api_list_logs, ["GET"], "调用日志"),
             (f"{base}/stats", self.api_stats, ["GET"], "概览统计"),
         ]
+        failures: list[str] = []
         for path, handler, methods, desc in routes:
             try:
                 self.context.register_web_api(path, handler, methods, desc)
             except Exception as exc:  # noqa: BLE001
+                failures.append(f"{path} ({type(exc).__name__}: {exc})")
                 logger.error(f"[custom_llm_tools] 注册路由 {path} 失败：{exc}")
+
+        self.web_api_ok = not failures
+        if failures:
+            msg = (
+                f"[custom_llm_tools] {len(failures)}/{len(routes)} 条 Web API 路由注册失败，"
+                f"管理页将不可用：\n  - " + "\n  - ".join(failures)
+            )
+            logger.error(msg)
+            raise RuntimeError(msg)
 
     # ---- 工具 CRUD ----
     async def api_list_tools(self) -> Any:
@@ -298,14 +325,16 @@ class CustomLlmToolsPlugin(Star):
         """手动注册一个 Python 工具：/tool_add <name> | <描述> | <python函数体>"""
         parts = (event.message_str or "").split(" ", 1)
         payload = parts[1] if len(parts) > 1 else ""
-        segs = [s.strip() for s in payload.split("|")]
+        # 只按前两个分隔符切分，剩余整段作为函数体保留，
+        # 这样代码里的位或 "|" 不会被误拆。
+        segs = payload.split("|", 2)
         if len(segs) < 3:
             yield event.plain_result(
                 "用法：/tool_add <工具名> | <描述> | <python函数体>\n"
                 "示例：/tool_add add_num | 两个数相加 | a=args.get('a',0)\\nb=args.get('b',0)\\nresult=a+b"
             )
             return
-        name, desc, code = segs[0], segs[1], "|".join(segs[2:])
+        name, desc, code = segs[0].strip(), segs[1].strip(), segs[2].strip()
         if not is_valid_tool_name(name):
             yield event.plain_result("工具名非法：字母或下划线开头，仅字母/数字/下划线，≤48。")
             return
@@ -391,14 +420,20 @@ class CustomLlmToolsPlugin(Star):
 
         当用户需求可能由某个自定义工具完成、但你不确定有哪些工具时，先调用本工具获取清单。
         """
+        if not bool(self.config.get("enable_dynamic_dispatch", True)):
+            return "动态工具分发已关闭（enable_dynamic_dispatch=false），当前没有可用的自定义工具。"
         tools = self.store.enabled_tools()
         if not tools:
             return "当前没有任何已启用的自定义工具。"
+        max_tools = int(self.config.get("max_tools_per_prompt", 20) or 20)
+        shown = tools[: max(1, max_tools)]
         lines = ["可用自定义工具："]
-        for t in tools:
+        for t in shown:
             params = t.get("params_schema", {}).get("properties", {})
             plist = ", ".join(params.keys()) if params else "无"
             lines.append(f"- {t['name']}: {t.get('description', '')}（参数：{plist}）")
+        if len(tools) > len(shown):
+            lines.append(f"……另有 {len(tools) - len(shown)} 个工具未列出（受 max_tools_per_prompt 限制）。")
         return "\n".join(lines)
 
     @filter.llm_tool("custom_tool_call")
@@ -419,6 +454,8 @@ class CustomLlmToolsPlugin(Star):
         """
         import json as _json
 
+        if not bool(self.config.get("enable_dynamic_dispatch", True)):
+            return "动态工具分发已关闭（enable_dynamic_dispatch=false），无法调用自定义工具。"
         name = str(tool_name or "").strip()
         if not name:
             return "错误：必须提供 tool_name。"
@@ -426,7 +463,7 @@ class CustomLlmToolsPlugin(Star):
             args = _json.loads(arguments) if arguments else {}
             if not isinstance(args, dict):
                 raise ValueError
-        except ValueError:
+        except (ValueError, TypeError):
             return "错误：arguments 必须是合法 JSON 对象字符串。"
         ok, result = await self._do_execute(name, args, source="llm_tool")
         if ok:
