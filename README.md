@@ -16,7 +16,7 @@
 
 ## 版本要求
 
-- **AstrBot 最低版本：`>=4.24.1`**。Plugin Page（WebUI 自定义页面）能力自 AstrBot v4.24.1 首次正式引入，本插件的 `pages/custom-tools/` 管理台依赖它（`window.AstrBotPluginPage` 桥接 + `context.register_web_api`）。
+- **AstrBot 最低版本：`>=4.24.1`**。Plugin View（WebUI 自定义页面）能力自 AstrBot v4.24.1 首次正式引入，本插件的 `views/custom-tools/` 管理台依赖它（`window.AstrBotPluginView` Bridge + `context.register_web_api`）。
 - **低于 4.24.1 时**：管理页面不可用，但聊天命令（`/tool_list`、`/tool_add`、`/tool_ai` 等）与 LLM 工具（`custom_tool_call` / `custom_tools_list`）仍可正常工作，只是缺少可视化后台。
 
 ## 目录结构
@@ -31,7 +31,7 @@ astrbot_plugin_custom_llm_tools/
 │   ├── store.py       # 工具定义 JSON 存储（线程安全）
 │   ├── executor.py    # python / http 工具执行器
 │   └── ai_writer.py   # 调用宿主 Provider 生成工具定义
-└── pages/custom-tools/
+├── views/custom-tools/   # Plugin View 前端（官方 views 规范）
     ├── index.html
     ├── app.js
     └── style.css
@@ -62,9 +62,9 @@ result=a+b
 - 可用：`json`、以及 `len/str/int/float/list/dict/min/max/sum/sorted/enumerate/range` 等安全内建；无 `import`、无文件/网络/系统访问，适合纯计算与字符串/JSON 处理。
 - 需要访问外部接口时用 `http` 类型工具。
 
-## Plugin Page（WebUI）
+## Plugin View（WebUI 管理台）
 
-安装并在 AstrBot WebUI 中打开「自定义 LLM 工具工坊」页面即可管理。前端严格通过宿主注入的 `window.AstrBotPluginPage`（`apiGet/apiPost/ready`）与后端通信，由 SDK 负责拼接完整 API 地址与鉴权；桥接不可用时页面会提示「桥接不可用」，请确认 AstrBot 版本满足要求。
+安装并在 AstrBot WebUI 中打开「自定义 LLM 工具工坊」页面即可管理。前端使用官方 Plugin View 规范：`views/custom-tools/index.html` + `type="module"` 脚本，通过宿主注入的 `window.AstrBotPluginView`（`ready/apiGet/apiPost`）与后端通信，endpoint 为插件内相对路径（如 `tools`、`tools/save`），由 SDK 拼接完整 API 地址与鉴权。主题颜色随宿主注入的 CSS 变量（`--astrbot-color-*`）自动适配深/浅色。
 
 后端路由（挂在 `/{plugin_name}` 下）：
 

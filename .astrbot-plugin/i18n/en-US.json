@@ -1,0 +1,8 @@
+{
+  "views": {
+    "custom-tools": {
+      "title": "Custom LLM Tools",
+      "description": "Register or AI-generate LLM tools with toggle, test and call logs"
+    }
+  }
+}

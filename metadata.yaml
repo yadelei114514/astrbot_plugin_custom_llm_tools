@@ -20,3 +20,8 @@ tags:
   - 工具注册
   - AI代写
   - WEBUI
+views:
+  - name: custom-tools
+    target: plugin_page
+    title: 自定义 LLM 工具工坊
+    description: 手动注册或 AI 代写 LLM 工具，支持启停、试运行与调用日志

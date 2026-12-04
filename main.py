@@ -103,15 +103,15 @@ class CustomLlmToolsPlugin(Star):
             return False, str(exc)
 
     # ================================================================
-    # Web API 注册
+    # Web API 注册（AstrBot Plugin View 后端，官方 astrbot.api.web 规范）
     # ================================================================
     def _register_web_apis(self) -> None:
-        """注册所有 Plugin Page 后端路由。"""
+        """注册所有 Plugin View 后端路由（路由含插件名前缀，视图端用相对 endpoint）。"""
         base = f"/{PLUGIN_ID}"
         routes = [
             (f"{base}/tools", self.api_list_tools, ["GET"], "列出全部自定义工具"),
             (f"{base}/tools/save", self.api_save_tool, ["POST"], "新增或更新工具"),
-            (f"{base}/tools/delete", self.api_delete_tool, ["POST", "DELETE"], "删除工具"),
+            (f"{base}/tools/delete", self.api_delete_tool, ["POST"], "删除工具"),
             (f"{base}/tools/toggle", self.api_toggle_tool, ["POST"], "启用/停用工具"),
             (f"{base}/tools/test", self.api_test_tool, ["POST"], "试运行工具"),
             (f"{base}/tools/generate", self.api_generate_tool, ["POST"], "AI 代写工具"),
@@ -125,9 +125,11 @@ class CustomLlmToolsPlugin(Star):
                 logger.error(f"[custom_llm_tools] 注册路由 {path} 失败：{exc}")
 
     # ---- 工具 CRUD 的 Web 处理 ----
+    # 说明：bridge 会自动解包响应里的 data 字段；这里业务数据直接以普通键返回，
+    # 视图端拿到完整对象。出错统一走 error_response（bridge 会 reject）。
     async def api_list_tools(self) -> Any:
         """列出全部工具。"""
-        return json_response({"status": "ok", "data": self.store.list()})
+        return json_response({"tools": self.store.list()})
 
     async def api_save_tool(self) -> Any:
         """保存（新增/更新）工具。请求体为工具定义 JSON。"""
@@ -136,7 +138,7 @@ class CustomLlmToolsPlugin(Star):
             tool = self.store.upsert(body)
         except ValueError as exc:
             return error_response(str(exc), status_code=400)
-        return json_response({"status": "ok", "data": tool})
+        return json_response({"tool": tool})
 
     async def api_delete_tool(self) -> Any:
         """删除工具，请求体或 query 提供 name。"""
@@ -147,7 +149,7 @@ class CustomLlmToolsPlugin(Star):
         ok = self.store.delete(name)
         if not ok:
             return error_response(f"工具不存在：{name}", status_code=404)
-        return json_response({"status": "ok", "data": {"deleted": name}})
+        return json_response({"deleted": name})
 
     async def api_toggle_tool(self) -> Any:
         """启停工具。"""
@@ -158,7 +160,7 @@ class CustomLlmToolsPlugin(Star):
             tool = self.store.set_enabled(name, enabled)
         except ValueError as exc:
             return error_response(str(exc), status_code=404)
-        return json_response({"status": "ok", "data": tool})
+        return json_response({"tool": tool})
 
     async def api_test_tool(self) -> Any:
         """试运行工具。请求体 {name, args}。"""
@@ -170,7 +172,7 @@ class CustomLlmToolsPlugin(Star):
         ok, result = await self._do_execute(name, args, source="web_ui")
         if not ok:
             return error_response(str(result), status_code=502)
-        return json_response({"status": "ok", "data": {"result": result}})
+        return json_response({"result": result})
 
     async def api_generate_tool(self) -> Any:
         """AI 代写：根据需求生成工具定义并可选择性保存。请求体 {prompt, save}。"""
@@ -188,16 +190,12 @@ class CustomLlmToolsPlugin(Star):
                 saved = self.store.upsert(definition)
             except ValueError as exc:
                 return error_response(f"生成成功但保存失败：{exc}", status_code=400)
-        return json_response(
-            {"status": "ok", "data": {"definition": definition, "saved": saved}}
-        )
+        return json_response({"definition": definition, "saved": saved})
 
     async def api_list_logs(self) -> Any:
         """返回最近的调用日志。"""
         limit = int(self._query_get("limit") or 50)
-        return json_response(
-            {"status": "ok", "data": list(self.call_logs)[: max(1, limit)]}
-        )
+        return json_response({"logs": list(self.call_logs)[: max(1, limit)]})
 
     async def api_stats(self) -> Any:
         """概览统计：工具数量、启用数、调用总数。"""
@@ -205,17 +203,14 @@ class CustomLlmToolsPlugin(Star):
         enabled = sum(1 for t in tools if t.get("enabled", True))
         return json_response(
             {
-                "status": "ok",
-                "data": {
-                    "total_tools": len(tools),
-                    "enabled_tools": enabled,
-                    "recent_calls": len(self.call_logs),
-                    "kinds": sorted({t.get("kind", "?") for t in tools}),
-                },
+                "total_tools": len(tools),
+                "enabled_tools": enabled,
+                "recent_calls": len(self.call_logs),
+                "kinds": sorted({t.get("kind", "?") for t in tools}),
             }
         )
 
-    # ---- 请求辅助 ----
+    # ---- 请求辅助（官方 astrbot.api.web.request 代理）----
     async def _read_json_body(self) -> dict[str, Any]:
         """读取请求 JSON 体，失败返回空字典。"""
         try:
@@ -223,22 +218,22 @@ class CustomLlmToolsPlugin(Star):
         except (ImportError, AttributeError):
             return {}
         try:
-            body = await request.json()
+            body = await request.json(default={})
             return body if isinstance(body, dict) else {}
         except Exception:  # noqa: BLE001
             return {}
 
-    def _query_get(self, key: str) -> str:
+    def _query_get(self, key: str, default: str = "") -> str:
         """从请求 query 读取字符串参数。"""
         try:
             from astrbot.api.web import request
         except (ImportError, AttributeError):
-            return ""
+            return default
         try:
-            q = request.query  # type: ignore[attr-defined]
-            return str(q.get(key, "") or "")
+            val = request.query.get(key, default)
+            return str(val) if val is not None else default
         except Exception:  # noqa: BLE001
-            return ""
+            return default
 
     # ================================================================
     # 聊天命令（手动注册 / 管理）

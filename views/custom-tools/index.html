@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>自定义 LLM 工具工坊</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <div class="brand">
+          <span class="logo">🐳</span>
+          <h1>自定义 LLM 工具工坊</h1>
+        </div>
+        <div class="stats" id="stats">
+          <span class="pill">工具 <b id="stat-total">0</b></span>
+          <span class="pill">启用 <b id="stat-enabled">0</b></span>
+          <span class="pill">近期调用 <b id="stat-calls">0</b></span>
+          <span class="pill" id="bridge-state">连接中…</span>
+        </div>
+      </header>
+
+      <main class="layout">
+        <section class="panel list-panel">
+          <div class="panel-head">
+            <h2>工具清单</h2>
+            <div class="head-actions">
+              <button class="btn ghost" id="btn-refresh">刷新</button>
+              <button class="btn primary" id="btn-new">+ 新建</button>
+            </div>
+          </div>
+          <ul class="tool-list" id="tool-list"></ul>
+          <p class="empty" id="list-empty" hidden>还没有工具哦。点「新建」手动注册，或用「AI 代写」。</p>
+        </section>
+
+        <section class="panel edit-panel">
+          <div class="panel-head">
+            <h2 id="editor-title">新建工具</h2>
+            <span class="kind-badge" id="kind-badge" hidden></span>
+          </div>
+
+          <div class="tabs">
+            <button class="tab active" data-tab="manual">手动注册</button>
+            <button class="tab" data-tab="ai">AI 代写</button>
+          </div>
+
+          <form class="form" id="form-manual">
+            <label>工具名
+              <input type="text" id="f-name" placeholder="add_num，字母/下划线开头" required />
+            </label>
+            <label>功能描述（给大模型看）
+              <textarea id="f-desc" rows="2" placeholder="两个数相加，返回和"></textarea>
+            </label>
+            <div class="row">
+              <label>类型
+                <select id="f-kind">
+                  <option value="python">python（本地计算）</option>
+                  <option value="http">http（请求外部接口）</option>
+                </select>
+              </label>
+              <label>超时(秒)
+                <input type="number" id="f-timeout" value="15" min="1" max="120" />
+              </label>
+            </div>
+
+            <div id="python-fields">
+              <label>Python 函数体（用 args.get('x') 取参，result=… 返回）
+                <textarea id="f-code" rows="6" class="mono" placeholder="a=args.get('a',0)&#10;b=args.get('b',0)&#10;result=a+b"></textarea>
+              </label>
+            </div>
+
+            <div id="http-fields" hidden>
+              <div class="row">
+                <label>请求方法
+                  <select id="f-method">
+                    <option>GET</option><option>POST</option>
+                  </select>
+                </label>
+                <label>URL
+                  <input type="text" id="f-url" placeholder="https://api.example.com/x" />
+                </label>
+              </div>
+              <label>请求头（JSON，可选）
+                <textarea id="f-headers" rows="2" class="mono" placeholder='{"Authorization":"Bearer xxx"}'></textarea>
+              </label>
+            </div>
+
+            <label>参数 Schema（JSON，可选）
+              <textarea id="f-schema" rows="4" class="mono" placeholder='{"type":"object","properties":{"a":{"type":"number"}},"required":["a"]}'></textarea>
+            </label>
+
+            <div class="row">
+              <label class="checkbox"><input type="checkbox" id="f-enabled" checked /> 启用</label>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn primary" id="btn-save">保存</button>
+              <span class="msg" id="save-msg"></span>
+            </div>
+          </form>
+
+          <form class="form" id="form-ai" hidden>
+            <label>用一句话说明你要的工具
+              <textarea id="f-prompt" rows="3" placeholder="做一个把摄氏度转华氏度的工具"></textarea>
+            </label>
+            <div class="form-actions">
+              <button type="submit" class="btn primary" id="btn-gen">让 AI 生成</button>
+              <label class="checkbox"><input type="checkbox" id="f-autosave" checked /> 生成后直接保存</label>
+              <span class="msg" id="gen-msg"></span>
+            </div>
+            <pre class="preview" id="gen-preview" hidden></pre>
+          </form>
+
+          <div class="test-box">
+            <h3>试运行</h3>
+            <label>调用参数（JSON）
+              <textarea id="f-testargs" class="mono" placeholder='{"a":1,"b":2}'>{"a":1,"b":2}</textarea>
+            </label>
+            <button class="btn ghost" id="btn-test">运行</button>
+            <pre class="preview" id="test-result" hidden></pre>
+          </div>
+        </section>
+      </main>
+
+      <section class="panel log-panel">
+        <div class="panel-head">
+          <h2>调用日志</h2>
+          <button class="btn ghost" id="btn-refresh-logs">刷新</button>
+        </div>
+        <div class="log-wrap">
+          <table class="log-table">
+            <thead><tr><th>时间</th><th>工具</th><th>来源</th><th>状态</th><th>详情</th></tr></thead>
+            <tbody id="log-body"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
