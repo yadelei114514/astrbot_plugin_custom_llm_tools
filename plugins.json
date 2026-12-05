@@ -6,7 +6,7 @@
   "author": "yadelei114514",
   "repo": "https://github.com/yadelei114514/astrbot_plugin_custom_llm_tools",
   "category": "工具",
-  "version": "v1.0.0",
+  "version": "v1.0.1",
   "astrbot_version": ">=4.24.1",
   "support_platforms": [
     "qq_official",

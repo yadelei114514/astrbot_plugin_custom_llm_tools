@@ -1,7 +1,7 @@
 name: astrbot_plugin_custom_llm_tools
 display_name: 自定义 LLM 工具工坊
 desc: "手动注册或让 AI 代写 LLM 工具：把任意可执行逻辑注册成 LLM 可调用的工具，附带 WebUI 管理页（Plugin Page），支持参数 schema、超时、启停与调用日志。"
-version: v1.0.0
+version: v1.0.1
 author: yadelei114514
 astrbot_version: ">=4.24.1"  # Plugin Page 能力自 v4.24.1 引入；低于此版本仅命令/LLM 工具可用，无管理页
 support_platforms:
