@@ -68,6 +68,8 @@ result=a+b
 
 后端路由（挂在 `/{plugin_name}` 下）：
 
+- `GET  providers` 可选模型列表（含宿主默认/配置默认/生效默认标记）
+- `GET  providers/models?provider_id=` 某服务商支持的模型名列表
 - `GET  tools` 列出工具
 - `POST tools/save` 新增/更新（body 为工具定义）
 - `POST tools/delete` 删除（`{name}`）
@@ -79,7 +81,7 @@ result=a+b
 
 ## 配置项（_conf_schema.json）
 
-- `ai_provider_id`：AI 代写默认使用的文本模型 provider id（留空则跟随 AstrBot 宿主默认聊天模型）。页面「AI 代写 → 生成模型」可临时改用其它模型。
+- `ai_provider_id`：AI 代写默认使用的文本模型 provider id（留空则跟随 AstrBot 宿主默认聊天模型）。页面顶部「AI 模型」区块可临时切换服务商，并可额外指定模型名（留空则用该服务商默认模型）。
 - `enable_dynamic_dispatch`：是否启用动态分发（默认 true）
 - `max_tools_per_prompt`：单次注入工具数上限（默认 20）
 - `exec_timeout`：默认执行超时秒数（默认 15）

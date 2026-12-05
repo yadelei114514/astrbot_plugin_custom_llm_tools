@@ -29,9 +29,9 @@ from astrbot.api.star import Context, Star, StarTools
 from .src.ai_writer import generate_tool_definition
 from .src.executor import ToolExecError, execute_tool
 from .src.providers import (
-    SOURCE_CONFIG,
     SOURCE_HINT,
-    get_default_provider_id,
+    get_host_default_provider_id,
+    get_provider_models,
     list_providers,
 )
 from .src.store import ToolStore, is_valid_tool_name
@@ -153,6 +153,7 @@ class CustomLlmToolsPlugin(Star):
             (f"{base}/tools/test", self.api_test_tool, ["POST"], "试运行工具"),
             (f"{base}/tools/generate", self.api_generate_tool, ["POST"], "AI 代写工具"),
             (f"{base}/providers", self.api_list_providers, ["GET"], "可选模型列表"),
+            (f"{base}/providers/models", self.api_provider_models, ["GET"], "某 Provider 的模型名列表"),
             (f"{base}/logs", self.api_list_logs, ["GET"], "调用日志"),
             (f"{base}/stats", self.api_stats, ["GET"], "概览统计"),
         ]
@@ -227,12 +228,14 @@ class CustomLlmToolsPlugin(Star):
         if not prompt:
             return error_response("缺少 prompt", status_code=400)
         requested_id = str(body.get("provider_id") or "").strip()
+        model = str(body.get("model") or "").strip()
         try:
             definition, used = await generate_tool_definition(
                 self.context,
                 prompt,
                 provider_id=requested_id,
                 config_default_id=self._config_provider_id(),
+                model=model,
             )
         except (RuntimeError, ValueError) as exc:
             return error_response(str(exc), status_code=502)
@@ -247,20 +250,33 @@ class CustomLlmToolsPlugin(Star):
         )
 
     async def api_list_providers(self) -> Any:
-        """列出可选文本模型，并标注配置默认 / 当前生效。"""
-        providers = [p.to_dict() for p in list_providers(self.context)]
-        default_id = await get_default_provider_id(self.context)
+        """列出可选文本模型，并标注宿主默认 / 配置默认 / 实际生效默认。"""
+        host_default_id = await get_host_default_provider_id(self.context)
+        providers = [
+            p.to_dict() for p in list_providers(self.context, host_default_id)
+        ]
         config_id = self._config_provider_id()
+        # 配置指定的模型若已不存在，则视为未配置
+        config_valid = any(p["id"] == config_id for p in providers)
         return json_response(
             {
                 "providers": providers,
-                "config_default_id": config_id,
-                "host_default_id": default_id,
-                # 实际生效的默认：配置优先，其次宿主
-                "effective_default_id": config_id or default_id,
+                "config_default_id": config_id if config_valid else "",
+                "config_raw_id": config_id,
+                "config_valid": config_valid,
+                "host_default_id": host_default_id,
+                "effective_default_id": (config_id if config_valid else host_default_id),
                 "source_hint": SOURCE_HINT,
             }
         )
+
+    async def api_provider_models(self) -> Any:
+        """获取指定 Provider 支持的模型名（会向服务商发起请求）。"""
+        provider_id = self._query_get("provider_id")
+        if not provider_id:
+            return error_response("缺少 provider_id", status_code=400)
+        models = await get_provider_models(self.context, provider_id)
+        return json_response({"models": models})
 
     async def api_list_logs(self) -> Any:
         """返回最近的调用日志。"""

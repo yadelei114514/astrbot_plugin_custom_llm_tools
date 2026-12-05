@@ -8,20 +8,51 @@
   </head>
   <body>
     <div id="app">
+      <!-- 顶栏 -->
       <header class="topbar">
         <div class="brand">
           <span class="logo">🐳</span>
-          <h1>自定义 LLM 工具工坊</h1>
+          <div class="titles">
+            <h1>自定义 LLM 工具工坊</h1>
+            <p class="sub" id="bridge-state">正在连接 AstrBot…</p>
+          </div>
         </div>
-        <div class="stats">
-          <span class="pill">工具 <b id="stat-total">0</b></span>
-          <span class="pill">启用 <b id="stat-enabled">0</b></span>
-          <span class="pill">近期调用 <b id="stat-calls">0</b></span>
-          <span class="pill" id="bridge-state">连接中…</span>
+        <div class="statbar">
+          <div class="stat"><b id="stat-total">0</b><span>工具</span></div>
+          <div class="stat"><b id="stat-enabled">0</b><span>启用</span></div>
+          <div class="stat"><b id="stat-calls">0</b><span>近期调用</span></div>
         </div>
       </header>
 
-      <main class="layout">
+      <!-- 模型选择（AI 代写用） -->
+      <section class="panel model-panel">
+        <div class="panel-head">
+          <h2>AI 模型</h2>
+          <span class="muted small">用于「AI 代写」生成工具定义</span>
+        </div>
+        <div class="model-row">
+          <label class="grow">
+            <span>生成模型</span>
+            <select id="f-provider"></select>
+          </label>
+          <label class="grow">
+            <span>模型名（可选，留空用该服务商默认）</span>
+            <div class="inline">
+              <input type="text" id="f-model" placeholder="例如 gpt-4o / deepseek-chat" />
+              <button type="button" class="btn ghost" id="btn-refresh-models" title="从服务商拉取模型列表">拉取</button>
+            </div>
+          </label>
+        </div>
+        <div class="model-meta">
+          <span class="tag" id="tag-effective">生效模型：—</span>
+          <span class="tag" id="tag-config">配置默认：—</span>
+          <span class="tag" id="tag-host">宿主默认：—</span>
+          <span class="hint" id="provider-hint"></span>
+        </div>
+        <datalist id="model-options"></datalist>
+      </section>
+
+      <div class="layout">
         <!-- 左：工具列表 -->
         <section class="panel list-panel">
           <div class="panel-head">
@@ -32,7 +63,7 @@
             </div>
           </div>
           <ul class="tool-list" id="tool-list"></ul>
-          <p class="empty" id="list-empty" hidden>还没有工具哦。点「新建」手动注册，或用「AI 代写」。</p>
+          <p class="empty" id="list-empty" hidden>还没有工具。点「新建」手动注册，或用「AI 代写」。</p>
         </section>
 
         <!-- 右：编辑区 -->
@@ -47,41 +78,42 @@
             <button class="tab" data-tab="ai">AI 代写</button>
           </div>
 
-          <!-- 手动编辑 -->
-          <form class="form" id="form-manual">
-            <label>工具名
-              <input type="text" id="f-name" placeholder="add_num，字母/下划线开头" required />
-            </label>
-            <label>功能描述（给大模型看）
-              <textarea id="f-desc" rows="2" placeholder="两个数相加，返回和"></textarea>
-            </label>
-            <div class="row">
+          <!-- 手动 -->
+          <form class="form" id="form-manual" autocomplete="off">
+            <div class="grid2">
+              <label>工具名
+                <input type="text" id="f-name" placeholder="add_num" required />
+              </label>
               <label>类型
                 <select id="f-kind">
                   <option value="python">python（本地计算）</option>
                   <option value="http">http（请求外部接口）</option>
                 </select>
               </label>
-              <label>超时(秒)
-                <input type="number" id="f-timeout" value="15" min="1" max="120" />
-              </label>
             </div>
+            <label>功能描述（给大模型看，决定何时调用）
+              <textarea id="f-desc" rows="2" placeholder="两个数相加，返回和"></textarea>
+            </label>
 
             <div id="python-fields">
-              <label>Python 函数体（用 args.get('x') 取参，result=… 返回）
-                <textarea id="f-code" rows="6" class="mono" placeholder="a=args.get('a',0)&#10;b=args.get('b',0)&#10;result=a+b"></textarea>
+              <label>Python 函数体（args.get('x') 取参，result=… 返回）
+                <textarea id="f-code" rows="7" class="mono" placeholder="a=args.get('a',0)&#10;b=args.get('b',0)&#10;result=a+b"></textarea>
               </label>
+              <p class="hint">禁止 import / 属性访问（args.xxx、json.xxx 除外）/ 双下划线名称。</p>
             </div>
 
             <div id="http-fields" hidden>
-              <div class="row">
+              <div class="grid2">
                 <label>请求方法
                   <select id="f-method"><option>GET</option><option>POST</option></select>
                 </label>
-                <label>URL
-                  <input type="text" id="f-url" placeholder="https://api.example.com/x" />
+                <label>超时(秒)
+                  <input type="number" id="f-timeout" value="15" min="1" max="120" />
                 </label>
               </div>
+              <label>URL
+                <input type="text" id="f-url" placeholder="https://api.example.com/x" />
+              </label>
               <label>请求头（JSON，可选）
                 <textarea id="f-headers" rows="2" class="mono" placeholder='{"Authorization":"Bearer xxx"}'></textarea>
               </label>
@@ -91,47 +123,39 @@
               <textarea id="f-schema" rows="4" class="mono" placeholder='{"type":"object","properties":{"a":{"type":"number"}}}'></textarea>
             </label>
 
-            <div class="row">
-              <label class="checkbox"><input type="checkbox" id="f-enabled" checked /> 启用</label>
-            </div>
+            <label class="checkbox"><input type="checkbox" id="f-enabled" checked /> 启用</label>
+
             <div class="form-actions">
-              <button type="submit" class="btn primary" id="btn-save">保存</button>
+              <button type="submit" class="btn primary">保存</button>
+              <button type="button" class="btn ghost" id="btn-test">试运行</button>
               <span class="msg" id="save-msg"></span>
+            </div>
+
+            <div class="test-box">
+              <label>调用参数（JSON）
+                <textarea id="f-testargs" class="mono" rows="2">{"a":1,"b":2}</textarea>
+              </label>
+              <pre class="preview" id="test-result" hidden></pre>
             </div>
           </form>
 
           <!-- AI 代写 -->
           <form class="form" id="form-ai" hidden>
             <label>用一句话说明你要的工具
-              <textarea id="f-prompt" rows="3" placeholder="做一个把摄氏度转华氏度的工具"></textarea>
+              <textarea id="f-prompt" rows="4" placeholder="做一个把摄氏度转华氏度的工具，参数 c"></textarea>
             </label>
-            <div class="row">
-              <label>生成模型
-                <select id="f-provider"></select>
-              </label>
-            </div>
-            <p class="hint" id="provider-hint"></p>
+            <p class="hint">将使用上方「AI 模型」区块选定的模型生成，生成后可继续手动微调。</p>
             <div class="form-actions">
-              <button type="submit" class="btn primary" id="btn-gen">让 AI 生成</button>
+              <button type="submit" class="btn primary">让 AI 生成</button>
               <label class="checkbox"><input type="checkbox" id="f-autosave" checked /> 生成后直接保存</label>
               <span class="msg" id="gen-msg"></span>
             </div>
             <pre class="preview" id="gen-preview" hidden></pre>
           </form>
-
-          <!-- 试运行 -->
-          <div class="test-box">
-            <h3>试运行</h3>
-            <label>调用参数（JSON）
-              <textarea id="f-testargs" class="mono" placeholder='{"a":1,"b":2}'>{"a":1,"b":2}</textarea>
-            </label>
-            <button class="btn ghost" id="btn-test">运行</button>
-            <pre class="preview" id="test-result" hidden></pre>
-          </div>
         </section>
-      </main>
+      </div>
 
-      <!-- 调用日志 -->
+      <!-- 日志 -->
       <section class="panel log-panel">
         <div class="panel-head">
           <h2>调用日志</h2>
@@ -142,6 +166,7 @@
             <thead><tr><th>时间</th><th>工具</th><th>来源</th><th>状态</th><th>详情</th></tr></thead>
             <tbody id="log-body"></tbody>
           </table>
+          <p class="empty" id="log-empty" hidden>暂无调用记录。</p>
         </div>
       </section>
     </div>

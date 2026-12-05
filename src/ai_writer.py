@@ -72,12 +72,13 @@ def _response_text(resp: Any) -> str:
     return str(resp)
 
 
-async def _call_provider(provider: Any, prompt: str) -> str:
+async def _call_provider(provider: Any, prompt: str, model: str = "") -> str:
     """调用 Provider 生成文本。
 
     Args:
         provider: 已解析的 Provider 实例。
         prompt: 用户需求。
+        model: 指定模型名（空则用 Provider 自身默认模型）。
 
     Returns:
         模型输出文本。
@@ -88,10 +89,19 @@ async def _call_provider(provider: Any, prompt: str) -> str:
     text_chat = getattr(provider, "text_chat", None)
     if not callable(text_chat):
         raise RuntimeError("所选 Provider 不支持 text_chat 接口")
+
+    kwargs: dict[str, Any] = {"prompt": prompt, "system_prompt": _GEN_SYSTEM_PROMPT}
+    if model:
+        kwargs["model"] = model
     try:
-        resp = await text_chat(prompt=prompt, system_prompt=_GEN_SYSTEM_PROMPT)
+        resp = await text_chat(**kwargs)
     except TypeError:
-        resp = await text_chat(prompt=f"{_GEN_SYSTEM_PROMPT}\n\n用户需求：{prompt}")
+        # 某些 Provider 不接受 system_prompt / model 关键字，退化为拼进 prompt
+        merged = f"{_GEN_SYSTEM_PROMPT}\n\n用户需求：{prompt}"
+        try:
+            resp = await text_chat(prompt=merged, **({"model": model} if model else {}))
+        except TypeError:
+            resp = await text_chat(prompt=merged)
     except Exception as exc:  # noqa: BLE001
         raise RuntimeError(f"调用模型失败：{type(exc).__name__}: {exc}") from exc
     return _response_text(resp)
@@ -102,6 +112,7 @@ async def generate_tool_definition(
     user_prompt: str,
     provider_id: str = "",
     config_default_id: str = "",
+    model: str = "",
 ) -> tuple[dict[str, Any], dict[str, str]]:
     """根据自然语言需求生成工具定义。
 
@@ -110,6 +121,7 @@ async def generate_tool_definition(
         user_prompt: 用户对工具的期望描述。
         provider_id: 前端显式选择的 provider id（可空）。
         config_default_id: 插件配置的默认 provider id（可空）。
+        model: 指定模型名（可空，空则用 Provider 默认模型）。
 
     Returns:
         (规范化工具定义, 使用信息 {"provider_id","source"})。
@@ -118,13 +130,13 @@ async def generate_tool_definition(
         RuntimeError: 无可用 Provider 或调用失败。
         ValueError: 模型输出无法解析为合法工具定义。
     """
-    provider, used_id, source = await resolve_provider(
+    resolution = await resolve_provider(
         context, requested_id=provider_id, config_default_id=config_default_id
     )
-    if provider is None:
+    if not resolution.ok:
         raise RuntimeError("没有可用的文本模型，请先在 AstrBot 配置服务商或指定模型")
 
-    raw = await _call_provider(provider, user_prompt)
+    raw = await _call_provider(resolution.provider, user_prompt, model)
     data = _extract_json(raw)
 
     name = str(data.get("name", "")).strip()
@@ -146,4 +158,6 @@ async def generate_tool_definition(
         "enabled": True,
         "timeout": 15,
     }
-    return definition, {"provider_id": used_id, "source": source}
+    used = resolution.to_dict()
+    used["model"] = model
+    return definition, used
